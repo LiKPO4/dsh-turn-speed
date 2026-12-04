@@ -1,16 +1,21 @@
 /**
- * Host half of @local/dsh-turn-speed.
+ * Host half of dsh-turn-speed.
  *
  * Registers the `turnSpeed` session projection: a pure fold of the durable
  * session log into per-turn decode windows (first non-empty stream delta ->
- * assembled assistant/message, summed per turn). The fold semantics mirror
- * the host's own `sessionStats` projection field by field; only the
- * aggregation grain differs (per turn instead of pooled). Values reach the
- * Client through the projection wire view — the Client never folds session
- * events itself (Harness plugin practice: the framework drives, the plugin
- * computes).
+ * assembled assistant/message, summed per turn) plus the model route that
+ * produced each turn. The fold semantics mirror the host's own
+ * `sessionStats` projection field by field; only the aggregation grain
+ * differs (per turn instead of pooled). Values reach the Client through the
+ * projection wire view — the Client never folds session events itself
+ * (Harness plugin practice: the framework drives, the plugin computes).
+ *
+ * Schema validation uses a vendored zod copy. A `dependencies` entry would
+ * not be installed for every install route (a `link:`-ed local directory and
+ * a pnpm git package both leave the package's own node_modules unresolved),
+ * so shipping the runtime keeps this half self-contained.
  */
-import { z } from 'zod';
+import { z } from './vendored/zod/index.js';
 
 /** The `turnSpeed` unit registered on `ctx.sessionProjections`. */
 export const turnSpeedProjection = turnSpeedProjectionDefinition();

@@ -15,7 +15,8 @@
     "lib/client.js",
     "locale/*.json",
     "icon.svg",
-    "cordis.patch.yml"
+    "cordis.patch.yml",
+    "vendored/**"
   ],
   "icon": "./icon.svg",
   "dsh": {
@@ -26,9 +27,6 @@
       "platform": "web",
       "immediately": true
     }
-  },
-  "dependencies": {
-    "zod": "^4.6.7"
   },
   "repository": {
     "type": "git",
