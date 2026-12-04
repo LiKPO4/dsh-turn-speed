@@ -2,7 +2,7 @@
 
 给 [DeepSeek Harness](https://github.com/deepseek-ai) 桌面版加一枚**「本轮解码速度」** pill：每条回复的操作行显示这一轮的 tok/s 和产出它的模型。
 
-![style](https://img.shields.io/badge/DSH-%E2%89%A50.2.2-blue) ![license](https://img.shields.io/badge/license-MIT-green)
+![DSH](https://img.shields.io/badge/DSH-%E2%89%A50.2.2--0-blue) ![license](https://img.shields.io/badge/license-MIT-green)
 
 ```
 ⚡ 171 tok/s · from deepseek-v4.1-flash
@@ -85,7 +85,7 @@ node --test test/          # 或 npm test
 
 ## 兼容性
 
-- DSH Desktop **0.2.2+**（0.2.0/0.2.1 未验证）
+- DSH Desktop **0.2.2+**，预发布版也算（`engines.dsh` 为 `>=0.2.2-0`；纯 `>=0.2.2` 不匹配 `0.2.2-rc.*`，这是 SemVer 预发布规则）
 - 不修改 `resources/app.asar`，官方升级不影响本插件
 
 ## License

@@ -18,7 +18,7 @@ globalThis.Image = class {};
 
 await import(new URL('../lib/client.js', import.meta.url));
 
-const entry = loaded.find((candidate) => candidate.id === '@local/dsh-turn-speed');
+const entry = loaded.find((candidate) => candidate.id === 'dsh-turn-speed');
 if (entry === undefined) throw new Error('the module did not register its factory');
 
 const createElement = (type, props, ...children) => ({ type, props: props ?? {}, children });

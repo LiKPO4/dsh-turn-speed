@@ -1,6 +1,6 @@
 {
   "name": "dsh-turn-speed",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "private": false,
   "type": "module",
   "description": "Per-turn decode speed pill in the chat turn tail, plus a live estimate in the composer dock.",
@@ -40,10 +40,11 @@
     "speed"
   ],
   "license": "MIT",
-  "scripts": {
-    "test": "node test/live-speed.test.mjs && node test/turn-tail.test.mjs && node test/model-suffix.test.mjs"
-  },
   "engines": {
-    "dsh": ">=0.2.2"
+    "dsh": ">=0.2.2-0"
+  },
+  "scripts": {
+    "test": "node test/live-speed.test.mjs && node test/turn-tail.test.mjs && node test/model-suffix.test.mjs",
+    "release": "node scripts/release.mjs"
   }
 }
