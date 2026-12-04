@@ -67,7 +67,7 @@
           },
           "publishTimestamp": 1796405400,
           "source": {
-            "commit": "2b40a7eb8200aa4111f36ce32d1955ec2ed2bc79",
+            "commit": "07fbd531d380a9dc45194a94e4d4c398301135be",
             "type": "git",
             "url": "https://github.com/LiKPO4/dsh-turn-speed.git"
           }
