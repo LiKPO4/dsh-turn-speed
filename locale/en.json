@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Turn Speed",
+    "description": "Shows per-turn decode speed (tok/s) in the chat turn tail and a live estimate above the composer."
+  }
+}

@@ -1,0 +1,51 @@
+{
+  "name": "dsh-turn-speed",
+  "version": "1.1.0",
+  "private": false,
+  "type": "module",
+  "description": "Per-turn decode speed pill in the chat turn tail, plus a live estimate in the composer dock.",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./lib/client.js",
+    "./package.json": "./package.json",
+    "./locale/*.json": "./locale/*.json"
+  },
+  "files": [
+    "index.js",
+    "lib/client.js",
+    "locale/*.json",
+    "icon.svg",
+    "cordis.patch.yml"
+  ],
+  "icon": "./icon.svg",
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true
+    }
+  },
+  "dependencies": {
+    "zod": "^4.6.7"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/LiKPO4/dsh-turn-speed.git"
+  },
+  "keywords": [
+    "dsh",
+    "deepseek-harness",
+    "dsh-plugin",
+    "tok-s",
+    "speed"
+  ],
+  "license": "MIT",
+  "scripts": {
+    "test": "node test/live-speed.test.mjs && node test/turn-tail.test.mjs && node test/model-suffix.test.mjs"
+  },
+  "engines": {
+    "dsh": ">=0.2.2"
+  }
+}
