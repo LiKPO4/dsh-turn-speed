@@ -61,6 +61,18 @@
       },
       "versions": [
         {
+          "version": "1.4.1",
+          "publishTimestamp": 1798546078,
+          "engines": {
+            "dsh": "^0.4.0-rc.1"
+          },
+          "source": {
+            "type": "git",
+            "url": "https://github.com/LiKPO4/dsh-turn-speed.git",
+            "commit": "53742824730ba9514261f16b2908935a146352fd"
+          }
+        },
+        {
           "version": "1.4.0",
           "publishTimestamp": 1798545953,
           "engines": {
