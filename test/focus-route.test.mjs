@@ -45,7 +45,7 @@ const mockRes = {
   end: (b) => { body = b; },
 };
 route.handler({ method: 'POST' }, mockRes);
-if (status !== 200 || body !== '{"ok":true}') {
+if (status !== 200 || !body.includes('"ok":true')) {
   console.log('FAIL: handler response', status, body);
   process.exit(1);
 }

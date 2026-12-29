@@ -60,7 +60,7 @@ function setupWindowFocusRoute(ctx) {
         }
         try {
           res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
-          res.end('{"ok":true}');
+          res.end('{"ok":true,"v":"1.3.8"}');
         } catch { /* response already closed */ }
       },
     });
