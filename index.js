@@ -16,6 +16,7 @@
  * so shipping the runtime keeps this half self-contained.
  */
 import { z } from './vendored/zod/index.js';
+import { execFile } from 'node:child_process';
 
 /** The `turnSpeed` unit registered on `ctx.sessionProjections`. */
 export const turnSpeedProjection = turnSpeedProjectionDefinition();
@@ -27,6 +28,91 @@ export async function apply(ctx) {
   // Await registration: DSH 0.4+ returns a Promise<ProjectionHandle>, and a
   // client that reads before registration settles sees no `turnSpeed` value.
   await ctx.sessionProjections.register(turnSpeedProjection);
+  setupWindowFocusRoute(ctx);
+}
+
+const FOCUS_ROUTE_PATH = '/turn-speed/focus';
+
+/**
+ * Expose a loopback-only POST endpoint so a clicked desktop notification can
+ * bring the Electron window to the foreground. In desktop, `dsh-app://app/...`
+ * requests (anything other than the shell assets) are proxied by the main
+ * process to this HTTP server with the auth cookie attached, so the Client
+ * reaches it with a plain same-origin `fetch` and no extra IPC surface.
+ */
+function setupWindowFocusRoute(ctx) {
+  if (typeof ctx?.inject !== 'function') return;
+  ctx.inject(['webServer'], (scope) => {
+    const server = scope.webServer;
+    if (server == null || typeof server.register !== 'function') return undefined;
+    let lastRun = 0;
+    let running = false;
+    const dispose = server.register({
+      kind: 'exact',
+      path: FOCUS_ROUTE_PATH,
+      auth: 'anonymous',
+      handler: (req, res) => {
+        const now = Date.now();
+        if (!running && now - lastRun > 800) {
+          running = true;
+          lastRun = now;
+          bringMainWindowToFront(() => { running = false; });
+        }
+        try {
+          res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+          res.end('{"ok":true}');
+        } catch { /* response already closed */ }
+      },
+    });
+    scope.effect(() => () => { dispose(); }, 'turn-speed: window-focus route');
+  });
+}
+
+/**
+ * Activate DeepSeek Harness's main window on Windows: restore if minimized,
+ * then use AttachThreadInput + SetForegroundWindow to beat Windows' foreground
+ * lock (plain window.focus() from the renderer does neither).
+ */
+function bringMainWindowToFront(done) {
+  const script = [
+    "$ErrorActionPreference = 'SilentlyContinue'",
+    "Add-Type -TypeDefinition @\"",
+    "using System;",
+    "using System.Runtime.InteropServices;",
+    "public static class DshFocusWin32 {",
+    "  [DllImport(\"user32.dll\")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);",
+    "  [DllImport(\"user32.dll\")] public static extern bool BringWindowToTop(IntPtr hWnd);",
+    "  [DllImport(\"user32.dll\")] public static extern bool SetForegroundWindow(IntPtr hWnd);",
+    "  [DllImport(\"user32.dll\")] public static extern IntPtr GetForegroundWindow();",
+    "  [DllImport(\"user32.dll\")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);",
+    "  [DllImport(\"user32.dll\")] public static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);",
+    "  [DllImport(\"kernel32.dll\")] public static extern uint GetCurrentThreadId();",
+    "  [DllImport(\"user32.dll\")] public static extern bool IsIconic(IntPtr hWnd);",
+    "}",
+    "\"@",
+    "$p = Get-Process -Name 'DeepSeek Harness' | Where-Object { $_.MainWindowHandle -ne [IntPtr]::Zero } | Select-Object -First 1",
+    "if ($null -eq $p) { exit 2 }",
+    "$h = $p.MainWindowHandle",
+    "$cur = [DshFocusWin32]::GetCurrentThreadId()",
+    "$fgWin = [DshFocusWin32]::GetForegroundWindow()",
+    "$fgPid = [uint32]0",
+    "$fgThread = [DshFocusWin32]::GetWindowThreadProcessId($fgWin, [ref]$fgPid)",
+    "$tgtPid = [uint32]0",
+    "$tgtThread = [DshFocusWin32]::GetWindowThreadProcessId($h, [ref]$tgtPid)",
+    "[DshFocusWin32]::AttachThreadInput($cur, $tgtThread, $true) | Out-Null",
+    "if ($fgThread -ne 0 -and $fgThread -ne $cur) { [DshFocusWin32]::AttachThreadInput($cur, $fgThread, $true) | Out-Null }",
+    "if ([DshFocusWin32]::IsIconic($h)) { [DshFocusWin32]::ShowWindow($h, 9) | Out-Null } else { [DshFocusWin32]::ShowWindow($h, 5) | Out-Null }",
+    "[DshFocusWin32]::BringWindowToTop($h) | Out-Null",
+    "[DshFocusWin32]::SetForegroundWindow($h) | Out-Null",
+    "[DshFocusWin32]::AttachThreadInput($cur, $tgtThread, $false) | Out-Null",
+    "if ($fgThread -ne 0 -and $fgThread -ne $cur) { [DshFocusWin32]::AttachThreadInput($cur, $fgThread, $false) | Out-Null }",
+  ].join('\n');
+  execFile(
+    'powershell.exe',
+    ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script],
+    { timeout: 10000, windowsHide: true },
+    () => done(),
+  );
 }
 
 function turnSpeedProjectionDefinition() {
