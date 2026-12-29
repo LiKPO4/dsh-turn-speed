@@ -47,9 +47,14 @@ export async function apply(ctx) {
 const FOCUS_ROUTE_PATH = '/turn-speed/focus';
 const NOTIFY_ROUTE_PATH = '/turn-speed/notify';
 const PROTOCOL_KEY = 'HKCU\\Software\\Classes\\dsh-turn-speed';
-const DSH_APP_ID = 'electron.app.DeepSeek Harness';
+// Windows only permits a toast's protocol `launch` when sent under a system-registered
+// AppID. Electron's unpackaged AUMID gets its launch protocol silently dropped by
+// the shell, whereas PowerShell's built-in AUMID is allowed. Only the toast banner
+// and title/body come from here — clicking runs our native .exe (no PowerShell).
+const DSH_APP_ID = '{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\WindowsPowerShell\\v1.0\\powershell.exe';
 
-const FOCUS_CS_SOURCE = `using System;
+const FOCUS_CS_SOURCE = `
+using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
 
@@ -160,7 +165,7 @@ function prepareNativeFocusHelper() {
 
     let activatorCmd;
     if (existsSync(exePath)) {
-      activatorCmd = '"' + exePath + '"';
+      activatorCmd = '"' + exePath + '" "%1"';
     } else {
       const psPath = join(dir, 'focus.ps1');
       writeFileSync(psPath, buildFocusPs1(), 'utf8');
