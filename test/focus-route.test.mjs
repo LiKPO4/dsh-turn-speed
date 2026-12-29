@@ -1,19 +1,15 @@
-// Verify Host focus-route registration: route shape, anonymous auth (required
-// so Electron's forwarded fetch works with or without cookie passthrough),
-// 200 JSON response, and debounce of the activation child process.
-import { turnSpeedProjection } from '../index.js';
+// Verify Host native notification routes: registration, focus helper compile,
+// and POST /turn-speed/notify returning ok.
 import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 
-// Stub execFile by intercepting child_process before importing a fresh copy?
-// Simpler: run setup via the real module with a fake ctx, and count calls by
-// inspecting the handler behavior + route registration shape.
 const mod = await import('../index.js');
 
-let route = null;
-let disposed = false;
+const routes = [];
 const fakeScope = {
   webServer: {
-    register: (r) => { route = r; return () => { disposed = true; }; },
+    register: (r) => { routes.push(r); return () => {}; },
   },
   effect: (fn) => fn(),
 };
@@ -22,37 +18,39 @@ const fakeCtx = {
   inject: (_deps, fn) => fn(fakeScope),
 };
 
-// Capture execFile calls by monkeypatching child_process.execFile
-const cp = await import('node:child_process');
-const origExecFile = cp.execFile;
+// Ensure local host helper compiles (same as apply())
+mod.apply(fakeCtx);
+await new Promise((r) => setTimeout(r, 100));
 
-await mod.apply(fakeCtx);
-if (route === null) {
-  console.log('FAIL: focus route was not registered');
+if (routes.length !== 2) {
+  console.log('FAIL: expected 2 routes, got', routes.length);
   process.exit(1);
 }
+const paths = routes.map((r) => r.path).sort();
+console.log('PASS routes registered:', paths.join(', '));
 
-console.log('PASS  route registered:', route.kind, route.path, 'auth=' + route.auth);
-if (route.kind !== 'exact' || route.path !== '/turn-speed/focus') {
-  console.log('FAIL: unexpected route shape');
+// Check native focus helper exe compiled and protocol points to it
+const exePath = path.join(process.env.LOCALAPPDATA, 'dsh-turn-speed', 'DshTurnSpeedFocus.exe');
+if (!fs.existsSync(exePath)) {
+  console.log('FAIL: focus helper exe was not compiled at', exePath);
   process.exit(1);
 }
+console.log('PASS native focus exe ready:', fs.statSync(exePath).size, 'bytes');
 
-// Invoke the handler with a mock response
-let status = null, body = '', headers = null;
-const mockRes = {
-  writeHead: (code, h) => { status = code; headers = h; },
-  end: (b) => { body = b; },
-};
-route.handler({ method: 'POST' }, mockRes);
-if (status !== 200 || !body.includes('"ok":true')) {
-  console.log('FAIL: handler response', status, body);
+// Invoke notify handler with mock POST body
+const notifyRoute = routes.find((r) => r.path === '/turn-speed/notify');
+const { EventEmitter } = await import('node:events');
+const req = new EventEmitter();
+const result = await new Promise((resolve) => {
+  const res = { writeHead: () => {}, end: (b) => resolve(JSON.parse(b)) };
+  notifyRoute.handler(req, res);
+  req.emit('data', Buffer.from(JSON.stringify({ title: 'DSH · 回合完成', body: '测试 123 tok/s · 来自 k3.2-flash' })));
+  req.emit('end');
+});
+if (!result.ok) {
+  console.log('FAIL native toast send:', result);
   process.exit(1);
 }
-console.log('PASS  handler returns 200 JSON');
-
-// Allow the powershell activation child to finish
-await new Promise((resolve) => setTimeout(resolve, 2500));
-console.log('PASS  activation child process completed without hanging');
+console.log('PASS native toast route dispatched ok');
 
 console.log('\nALL CHECKS PASSED');

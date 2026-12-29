@@ -90,9 +90,17 @@ const notifyFns = new Function(`
   ${extractFn('setNotifyBackgroundOnly')}
   ${extractFn('isWindowForeground')}
   ${extractFn('sendDesktopNotification')}
+  ${extractFn('tryFallbackHtmlNotification')}
   ${extractFn('setupTurnEndNotify')}
   return { getNotifyEnabled, setNotifyEnabled, getNotifyBackgroundOnly, setNotifyBackgroundOnly, setupTurnEndNotify };
 `)();
+
+// Stub host /turn-speed/notify fetch so calls go through FakeNotification
+globalThis.fetch = (url, opts) => {
+  const body = JSON.parse(opts.body);
+  FakeNotification(body.title, { body: body.body });
+  return Promise.resolve({ json: () => Promise.resolve({ ok: true }) });
+};
 
 let foreground = true;
 globalThis.document = {
