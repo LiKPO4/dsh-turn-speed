@@ -23,8 +23,10 @@ export const turnSpeedProjection = turnSpeedProjectionDefinition();
 export const name = 'turn-speed';
 export const inject = ['sessionProjections'];
 
-export function apply(ctx) {
-  ctx.sessionProjections.register(turnSpeedProjection);
+export async function apply(ctx) {
+  // Await registration: DSH 0.4+ returns a Promise<ProjectionHandle>, and a
+  // client that reads before registration settles sees no `turnSpeed` value.
+  await ctx.sessionProjections.register(turnSpeedProjection);
 }
 
 function turnSpeedProjectionDefinition() {
