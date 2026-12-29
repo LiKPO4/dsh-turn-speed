@@ -55,7 +55,7 @@ const line = helpers.formatTurnNotifyLine({
   decodeMs: 100000,
   route: { provider: 'kimi-coding', model: 'k3.2-flash' },
 }, t);
-check('body matches screenshot format exactly', line === '⚡ 183 tok/s · 来自 k3.2-flash', line);
+check('body has no bolt prefix: "183 tok/s · 来自 k3.2-flash"', line === '183 tok/s · 来自 k3.2-flash', line);
 
 // --- simulated end-to-end watcher -------------------------------------------
 const store = new Map();
@@ -76,6 +76,7 @@ globalThis.Notification = FakeNotification;
 
 const notifyFns = new Function(`
   ${extractConst('NOTIFY_STORAGE_KEY')}
+  ${extractConst('NOTIFY_BG_ONLY_KEY')}
   const zh = ${JSON.stringify({ 'speed.pill': '{tps} tok/s', 'speed.from': '来自 {model}' })};
   ${extractFn('finiteOr')}
   ${extractFn('settledSpeed')}
@@ -85,10 +86,19 @@ const notifyFns = new Function(`
   const notifyListeners = new Set();
   ${extractFn('getNotifyEnabled')}
   ${extractFn('setNotifyEnabled')}
+  ${extractFn('getNotifyBackgroundOnly')}
+  ${extractFn('setNotifyBackgroundOnly')}
+  ${extractFn('isWindowForeground')}
   ${extractFn('sendDesktopNotification')}
   ${extractFn('setupTurnEndNotify')}
-  return { getNotifyEnabled, setNotifyEnabled, setupTurnEndNotify };
+  return { getNotifyEnabled, setNotifyEnabled, getNotifyBackgroundOnly, setNotifyBackgroundOnly, setupTurnEndNotify };
 `)();
+
+let foreground = true;
+globalThis.document = {
+  visibilityState: 'visible',
+  hasFocus: () => foreground,
+};
 
 check('switch defaults to off', notifyFns.getNotifyEnabled() === false);
 notifyFns.setNotifyEnabled(false);
@@ -118,7 +128,7 @@ push({ s1: { running: false, displayTitle: '测试会话', projectionValues: { t
 
 check('one desktop notification fired on running -> idle', sent.length === 1, JSON.stringify(sent[0]));
 check('notification title is turn-complete', sent[0]?.title === 'DSH · 回合完成');
-check('notification body is speed + model', sent[0]?.body === '⚡ 183 tok/s · 来自 k3.2-flash');
+check('notification body is speed + model', sent[0]?.body === '183 tok/s · 来自 k3.2-flash');
 
 // repeated idle snapshots must not re-notify
 push({ s1: { running: false, projectionValues: state.byId.s1.projectionValues } });
@@ -141,7 +151,28 @@ push({ s1: { running: false, projectionValues: { turnSpeed: { turns: [
   { turn: 18, decodeTokens: 20000, decodeMs: 100000, route: { provider: 'kimi', model: 'k3.2-flash' } },
   { turn: 19, decodeTokens: 10800, decodeMs: 60000, route: { provider: 'deepseek', model: 'deepseek-v4.1-flash' } },
 ] } } } });
-check('switch on resumes notifications for new turns', sent.length === 2 && sent[1]?.body === '⚡ 180 tok/s · 来自 deepseek-v4.1-flash', JSON.stringify(sent[1]));
+check('switch on resumes notifications for new turns', sent.length === 2 && sent[1]?.body === '180 tok/s · 来自 deepseek-v4.1-flash', JSON.stringify(sent[1]));
+
+// --- background-only switch: foreground suppresses, background notifies -----
+function turnPair(n, tok) {
+  return { turn: n, decodeTokens: tok, decodeMs: 100000, route: { provider: 'kimi', model: 'k3.2-flash' } };
+}
+notifyFns.setNotifyBackgroundOnly(true);
+
+// (a) foreground=true -> suppressed
+foreground = true;
+push({ s1: { running: true, projectionValues: { turnSpeed: { turns: [turnPair(19, 10800)] } } } });
+push({ s1: { running: false, projectionValues: { turnSpeed: { turns: [turnPair(19, 10800), turnPair(20, 19000)] } } } });
+check('bg-only ON + foreground -> suppressed', sent.length === 2, `sent=${sent.length}`);
+
+// (b) foreground=false (minimized / unfocused) -> notifies
+foreground = false;
+push({ s1: { running: true, projectionValues: { turnSpeed: { turns: [turnPair(19, 10800), turnPair(20, 19000)] } } } });
+push({ s1: { running: false, projectionValues: { turnSpeed: { turns: [turnPair(19, 10800), turnPair(20, 19000), turnPair(21, 19000)] } } } });
+check('bg-only ON + background -> notifies', sent.length === 3, `sent=${sent.length}`);
+
+// restore so no interference
+notifyFns.setNotifyBackgroundOnly(false);
 
 for (const d of effects) d();
 console.log(failures === 0 ? '\nALL CHECKS PASSED' : `\n${failures} CHECK(S) FAILED`);
