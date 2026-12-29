@@ -69,9 +69,21 @@ function setupWindowFocusRoute(ctx) {
 }
 
 /**
- * Activate DeepSeek Harness's main window on Windows: restore if minimized,
- * then use AttachThreadInput + SetForegroundWindow to beat Windows' foreground
- * lock (plain window.focus() from the renderer does neither).
+ * Activate DeepSeek Harness's main window on Windows.
+ *
+ * Two Windows traps this handles (both reproduced on the target machine):
+ *  1. `.NET Process.MainWindowHandle` returns 0 for a hidden window — when DSH is
+ *     hidden to the tray, MainWindowHandle is 0 even though the window exists.
+ *     So we enumerate top-level windows (`EnumWindows`) and pick the one with a
+ *     non-empty title belonging to a `DeepSeek Harness` process.
+ *  2. Windows' foreground lock (`ForegroundLockTimeout`, non-zero on this
+ *     machine) blocks `SetForegroundWindow` from background processes. We
+ *     temporarily set SPI_SETFOREGROUNDLOCKTIMEOUT (0x2001) to 0, focus, then
+ *     restore the user's original timeout read via SPI_GETFOREGROUNDLOCKTIMEOUT.
+ *
+ * Also hides the spawned PowerShell's own console window so the console itself
+ * cannot steal focus, and calls ShowWindow SW_SHOW (5) to un-hide, plus
+ * SW_RESTORE (9) to un-minimize.
  */
 function bringMainWindowToFront(done) {
   const script = [
@@ -80,37 +92,47 @@ function bringMainWindowToFront(done) {
     "using System;",
     "using System.Runtime.InteropServices;",
     "public static class DshFocusWin32 {",
-    "  [DllImport(\"user32.dll\")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);",
+    "  public delegate bool EnumProc(IntPtr hWnd, IntPtr lParam);",
+    "  [DllImport(\"user32.dll\")] public static extern bool EnumWindows(EnumProc cb, IntPtr lp);",
+    "  [DllImport(\"user32.dll\")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint procId);",
+    "  [DllImport(\"user32.dll\")] public static extern int GetWindowTextLength(IntPtr hWnd);",
+    "  [DllImport(\"user32.dll\")] public static extern bool ShowWindow(IntPtr hWnd, int cmd);",
     "  [DllImport(\"user32.dll\")] public static extern bool BringWindowToTop(IntPtr hWnd);",
     "  [DllImport(\"user32.dll\")] public static extern bool SetForegroundWindow(IntPtr hWnd);",
-    "  [DllImport(\"user32.dll\")] public static extern IntPtr GetForegroundWindow();",
-    "  [DllImport(\"user32.dll\")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);",
-    "  [DllImport(\"user32.dll\")] public static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);",
-    "  [DllImport(\"kernel32.dll\")] public static extern uint GetCurrentThreadId();",
-    "  [DllImport(\"user32.dll\")] public static extern bool IsIconic(IntPtr hWnd);",
+    "  [DllImport(\"user32.dll\")] public static extern IntPtr GetConsoleWindow();",
+    "  [DllImport(\"user32.dll\")] public static extern bool SystemParametersInfo(uint action, uint param, IntPtr vparam, uint winIni);",
     "}",
     "\"@",
-    "$p = Get-Process -Name 'DeepSeek Harness' | Where-Object { $_.MainWindowHandle -ne [IntPtr]::Zero } | Select-Object -First 1",
-    "if ($null -eq $p) { exit 2 }",
-    "$h = $p.MainWindowHandle",
-    "$cur = [DshFocusWin32]::GetCurrentThreadId()",
-    "$fgWin = [DshFocusWin32]::GetForegroundWindow()",
-    "$fgPid = [uint32]0",
-    "$fgThread = [DshFocusWin32]::GetWindowThreadProcessId($fgWin, [ref]$fgPid)",
-    "$tgtPid = [uint32]0",
-    "$tgtThread = [DshFocusWin32]::GetWindowThreadProcessId($h, [ref]$tgtPid)",
-    "[DshFocusWin32]::AttachThreadInput($cur, $tgtThread, $true) | Out-Null",
-    "if ($fgThread -ne 0 -and $fgThread -ne $cur) { [DshFocusWin32]::AttachThreadInput($cur, $fgThread, $true) | Out-Null }",
-    "if ([DshFocusWin32]::IsIconic($h)) { [DshFocusWin32]::ShowWindow($h, 9) | Out-Null } else { [DshFocusWin32]::ShowWindow($h, 5) | Out-Null }",
+    "$con = [DshFocusWin32]::GetConsoleWindow()",
+    "if ($con -ne [IntPtr]::Zero) { [DshFocusWin32]::ShowWindow($con, 0) | Out-Null }",
+    "$script:cands = New-Object System.Collections.ArrayList",
+    "$cb = [DshFocusWin32+EnumProc]{",
+    "  param($hWnd, $lParam)",
+    "  $procId = [uint32]0",
+    "  [DshFocusWin32]::GetWindowThreadProcessId($hWnd, [ref]$procId) | Out-Null",
+    "  $p = Get-Process -Id $procId -ErrorAction SilentlyContinue",
+    "  if ($p -and $p.ProcessName -eq 'DeepSeek Harness' -and [DshFocusWin32]::GetWindowTextLength($hWnd) -gt 4) { [void]$script:cands.Add($hWnd) }",
+    "  return $true",
+    "}",
+    "[DshFocusWin32]::EnumWindows($cb, [IntPtr]::Zero) | Out-Null",
+    "if ($script:cands.Count -eq 0) { exit 2 }",
+    "$h = $script:cands[0]",
+    "Add-Type -MemberDefinition '[DllImport(\"user32.dll\")] public static extern bool SystemParametersInfo(uint action, uint param, ref uint vparam, uint winIni);' -Name Spi -Namespace DshFocus",
+    "$oldVal = [uint32]0",
+    "$zeroVal = [uint32]0",
+    "[DshFocus.Spi]::SystemParametersInfo(0x2000, 0, [ref]$oldVal, 0) | Out-Null",
+    "[DshFocus.Spi]::SystemParametersInfo(0x2001, 0, [ref]$zeroVal, 0) | Out-Null",
+    "[DshFocusWin32]::ShowWindow($h, 5) | Out-Null",
+    "[DshFocusWin32]::ShowWindow($h, 9) | Out-Null",
     "[DshFocusWin32]::BringWindowToTop($h) | Out-Null",
     "[DshFocusWin32]::SetForegroundWindow($h) | Out-Null",
-    "[DshFocusWin32]::AttachThreadInput($cur, $tgtThread, $false) | Out-Null",
-    "if ($fgThread -ne 0 -and $fgThread -ne $cur) { [DshFocusWin32]::AttachThreadInput($cur, $fgThread, $false) | Out-Null }",
+    "Start-Sleep -Milliseconds 400",
+    "[DshFocus.Spi]::SystemParametersInfo(0x2001, 0, [ref]$oldVal, 0) | Out-Null",
   ].join('\n');
   execFile(
     'powershell.exe',
-    ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script],
-    { timeout: 10000, windowsHide: true },
+    ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-Command', script],
+    { timeout: 15000, windowsHide: true },
     () => done(),
   );
 }
