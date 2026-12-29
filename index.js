@@ -17,6 +17,9 @@
  */
 import { z } from './vendored/zod/index.js';
 import { execFile } from 'node:child_process';
+import { writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 /** The `turnSpeed` unit registered on `ctx.sessionProjections`. */
 export const turnSpeedProjection = turnSpeedProjectionDefinition();
@@ -60,7 +63,7 @@ function setupWindowFocusRoute(ctx) {
         }
         try {
           res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
-          res.end('{"ok":true,"v":"1.3.8"}');
+          res.end('{"ok":true,"v":"1.3.9"}');
         } catch { /* response already closed */ }
       },
     });
@@ -131,10 +134,15 @@ function bringMainWindowToFront(done) {
     "[DshFocusWin32]::SetForegroundWindow($h) | Out-Null",
     "Start-Sleep -Milliseconds 400",
     "[DshFocus.Spi]::SystemParametersInfo(0x2001, 0, [ref]$oldVal, 0) | Out-Null",
-  ].join('\n');
+  ].join('\r\n');
+  // Write to a .ps1 file and invoke with -File: passing a 40-line multi-quote
+  // script through `-Command` via CreateProcess mangles quoting and skips parts
+  // of the script.
+  const scriptPath = join(tmpdir(), 'dsh-turn-speed-focus.ps1');
+  writeFileSync(scriptPath, script, 'utf8');
   execFile(
     'powershell.exe',
-    ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-Command', script],
+    ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', scriptPath],
     { timeout: 15000, windowsHide: true },
     () => done(),
   );
