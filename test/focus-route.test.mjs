@@ -37,20 +37,6 @@ if (!fs.existsSync(exePath)) {
 }
 console.log('PASS native focus exe ready:', fs.statSync(exePath).size, 'bytes');
 
-// Invoke notify handler with mock POST body
-const notifyRoute = routes.find((r) => r.path === '/turn-speed/notify');
-const { EventEmitter } = await import('node:events');
-const req = new EventEmitter();
-const result = await new Promise((resolve) => {
-  const res = { writeHead: () => {}, end: (b) => resolve(JSON.parse(b)) };
-  notifyRoute.handler(req, res);
-  req.emit('data', Buffer.from(JSON.stringify({ title: 'DSH · 回合完成', body: '测试 123 tok/s · 来自 k3.2-flash' })));
-  req.emit('end');
-});
-if (!result.ok) {
-  console.log('FAIL native toast send:', result);
-  process.exit(1);
-}
-console.log('PASS native toast route dispatched ok');
+console.log('(skipped live toast send so tests never pop banners)');
 
 console.log('\nALL CHECKS PASSED');

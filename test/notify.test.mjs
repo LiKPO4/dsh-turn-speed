@@ -1,5 +1,5 @@
-// End-to-end test of the turn-end desktop notification: exact body text,
-// deduplication per turn, and the on/off switch.
+// End-to-end test of the turn-end desktop notification trigger:
+// driven by new committed `turn/end` entries in turnSpeed.turns, main sessions only.
 import fs from 'node:fs';
 
 const source = fs.readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8');
@@ -20,10 +20,11 @@ function extractConst(name) {
   return m[0];
 }
 
-const zh = {
-  'speed.pill': '{tps} tok/s',
-  'speed.from': '来自 {model}',
-  'notify.doneTitle': 'DSH · 回合完成',
+const zh = { 'speed.pill': '{tps} tok/s', 'speed.from': '来自 {model}', 'notify.doneTitle': 'DSH · 回合完成' };
+const t = (key, vars) => {
+  let s = zh[key] ?? key;
+  for (const [k, v] of Object.entries(vars ?? {})) s = s.replace(`{${k}}`, String(v));
+  return s;
 };
 
 let failures = 0;
@@ -32,156 +33,98 @@ function check(label, ok, detail = '') {
   if (!ok) failures++;
 }
 
-// --- helpers ----------------------------------------------------------------
 const helpers = new Function(`
   const zh = ${JSON.stringify(zh)};
-  ${extractFn('finiteOr')}
-  ${extractFn('settledSpeed')}
-  ${extractFn('routeLabel')}
-  ${extractFn('formatTps')}
-  ${extractFn('formatTurnNotifyLine')}
+  ${extractFn('finiteOr')}${extractFn('settledSpeed')}${extractFn('routeLabel')}${extractFn('formatTps')}${extractFn('formatTurnNotifyLine')}
   return { formatTurnNotifyLine };
 `)();
+const line = helpers.formatTurnNotifyLine({ decodeTokens: 18300, decodeMs: 100000, route: { provider: 'k', model: 'k3.2-flash' } }, t);
+check('body format clean (no bolt, no mojibake)', line === '183 tok/s · 来自 k3.2-flash', line);
 
-const t = (key, vars) => {
-  let s = zh[key] ?? key;
-  for (const [k, v] of Object.entries(vars ?? {})) s = s.replace(`{${k}}`, String(v));
-  return s;
-};
-
-const line = helpers.formatTurnNotifyLine({
-  turn: 17,
-  decodeTokens: 18300,
-  decodeMs: 100000,
-  route: { provider: 'kimi-coding', model: 'k3.2-flash' },
-}, t);
-check('body has no bolt prefix: "183 tok/s · 来自 k3.2-flash"', line === '183 tok/s · 来自 k3.2-flash', line);
-
-// --- simulated end-to-end watcher -------------------------------------------
+// Mock browser env
 const store = new Map();
-globalThis.localStorage = {
-  getItem: (k) => store.get(k) ?? null,
-  setItem: (k, v) => store.set(k, String(v)),
-  removeItem: (k) => store.delete(k),
-};
+globalThis.localStorage = { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, String(v)) };
 globalThis.addEventListener = () => {};
 globalThis.removeEventListener = () => {};
+globalThis.document = { visibilityState: 'visible', hasFocus: () => foreground };
+let foreground = false;
 
 const sent = [];
-function FakeNotification(title, opts) {
-  sent.push({ title, body: opts.body });
-}
-FakeNotification.permission = 'granted';
-globalThis.Notification = FakeNotification;
-
-const notifyFns = new Function(`
-  ${extractConst('NOTIFY_STORAGE_KEY')}
-  ${extractConst('NOTIFY_BG_ONLY_KEY')}
-  const zh = ${JSON.stringify({ 'speed.pill': '{tps} tok/s', 'speed.from': '来自 {model}' })};
-  ${extractFn('finiteOr')}
-  ${extractFn('settledSpeed')}
-  ${extractFn('routeLabel')}
-  ${extractFn('formatTps')}
-  ${extractFn('formatTurnNotifyLine')}
-  const notifyListeners = new Set();
-  ${extractFn('getNotifyEnabled')}
-  ${extractFn('setNotifyEnabled')}
-  ${extractFn('getNotifyBackgroundOnly')}
-  ${extractFn('setNotifyBackgroundOnly')}
-  ${extractFn('isWindowForeground')}
-  ${extractFn('sendDesktopNotification')}
-  ${extractFn('tryFallbackHtmlNotification')}
-  ${extractFn('setupTurnEndNotify')}
-  return { getNotifyEnabled, setNotifyEnabled, getNotifyBackgroundOnly, setNotifyBackgroundOnly, setupTurnEndNotify };
-`)();
-
-// Stub host /turn-speed/notify fetch so calls go through FakeNotification
 globalThis.fetch = (url, opts) => {
-  const body = JSON.parse(opts.body);
-  FakeNotification(body.title, { body: body.body });
+  const b = JSON.parse(opts.body);
+  sent.push({ url, title: b.title, body: b.body });
   return Promise.resolve({ json: () => Promise.resolve({ ok: true }) });
 };
 
-let foreground = true;
-globalThis.document = {
-  visibilityState: 'visible',
-  hasFocus: () => foreground,
+const fns = new Function(`
+  ${extractConst('NOTIFY_STORAGE_KEY')}${extractConst('NOTIFY_BG_ONLY_KEY')}
+  const zh = ${JSON.stringify(zh)};
+  ${extractFn('finiteOr')}${extractFn('settledSpeed')}${extractFn('routeLabel')}${extractFn('formatTps')}${extractFn('formatTurnNotifyLine')}
+  const notifyListeners = new Set();
+  ${extractFn('getNotifyEnabled')}${extractFn('setNotifyEnabled')}${extractFn('getNotifyBackgroundOnly')}${extractFn('setNotifyBackgroundOnly')}${extractFn('isWindowForeground')}
+  ${extractFn('sendDesktopNotification')}${extractFn('tryFallbackHtmlNotification')}${extractFn('setupTurnEndNotify')}
+  return { getNotifyEnabled, setNotifyEnabled, getNotifyBackgroundOnly, setNotifyBackgroundOnly, setupTurnEndNotify };
+`)();
+
+let byId = {
+  sMain: { running: true, projectionValues: { turnSpeed: { turns: [{ turn: 1, decodeTokens: 1000, decodeMs: 10000 }] } } },
 };
-
-check('switch defaults to off', notifyFns.getNotifyEnabled() === false);
-notifyFns.setNotifyEnabled(false);
-check('switch persists off', notifyFns.getNotifyEnabled() === false);
-notifyFns.setNotifyEnabled(true);
-
-// fake sessions list store
-let state = { byId: { s1: { running: true, displayTitle: '测试会话', projectionValues: { turnSpeed: { turns: [{ turn: 16, decodeTokens: 100, decodeMs: 2000 }] } } } } };
 const listeners = new Set();
-const sessions = {
-  list: { getSnapshot: () => state, subscribe: (fn) => { listeners.add(fn); return () => listeners.delete(fn); } },
-  refreshProjections: () => Promise.resolve(),
-};
-const push = (byId) => { state = { byId }; for (const fn of listeners) fn(); };
+const sessions = { list: { getSnapshot: () => ({ byId }), subscribe: (fn) => { listeners.add(fn); return () => listeners.delete(fn); } }, refreshProjections: () => Promise.resolve() };
+const push = (nextById) => { byId = nextById; for (const fn of listeners) fn(); };
+const turnRow = (running, turns) => ({ running, projectionValues: { turnSpeed: { turns } } });
+const entry = (turn, tok) => ({ turn, decodeTokens: tok, decodeMs: 100000, route: { provider: 'k', model: 'm' + turn } });
 
-const effects = [];
-const fakeCtx = {
-  inject: (deps, fn) => fn({ sessions, effect: (f) => { const d = f(); if (d) effects.push(d); } }),
-};
-notifyFns.setupTurnEndNotify(fakeCtx, t);
+// mount plugin watcher (turn 1 already settled, main session currently running turn 2)
+fns.setNotifyEnabled(true);
+fns.setupTurnEndNotify({ inject: (_d, fn) => fn({ sessions, effect: (f) => f() }) }, t);
 
-// turn 17 finishes: projection already has the settled row
-push({ s1: { running: false, displayTitle: '测试会话', projectionValues: { turnSpeed: { turns: [
-  { turn: 16, decodeTokens: 100, decodeMs: 2000 },
-  { turn: 17, decodeTokens: 18300, decodeMs: 100000, route: { provider: 'kimi', model: 'k3.2-flash' } },
-] } } } });
+// 1. running flips false mid-turn (e.g. waiting for approval) WITHOUT turn/end -> NO notification
+push({ sMain: turnRow(false, [entry(1, 1000)]) });
+check('running dip during approval (no turn/end) does NOT notify', sent.length === 0, `sent=${sent.length}`);
+push({ sMain: turnRow(true, [entry(1, 1000)]) });
+check('resume from approval still does NOT notify', sent.length === 0);
 
-check('one desktop notification fired on running -> idle', sent.length === 1, JSON.stringify(sent[0]));
-check('notification title is turn-complete', sent[0]?.title === 'DSH · 回合完成');
-check('notification body is speed + model', sent[0]?.body === '183 tok/s · 来自 k3.2-flash');
+// 2. Subagent finishes a turn while main session is still running -> NO notification
+push({
+  sMain: turnRow(true, [entry(1, 1000)]),
+  sChild: { ...turnRow(false, [entry(1, 5000)]), origin: 'subagent', parentId: 'sMain' },
+});
+push({
+  sMain: turnRow(true, [entry(1, 1000)]),
+  sChild: { ...turnRow(false, [entry(1, 5000), entry(2, 8000)]), origin: 'subagent', parentId: 'sMain' },
+});
+check('subagent turn completions NEVER trigger notification', sent.length === 0, `sent=${sent.length}`);
 
-// repeated idle snapshots must not re-notify
-push({ s1: { running: false, projectionValues: state.byId.s1.projectionValues } });
-check('no duplicate on subsequent idle updates', sent.length === 1);
+// 3. Main session turn 2 commits turn/end (appended to turns) -> EXACTLY 1 notification with turn 2's speed
+push({
+  sMain: turnRow(false, [entry(1, 1000), entry(2, 19000)]),
+  sChild: { ...turnRow(false, [entry(1, 5000), entry(2, 8000)]), origin: 'subagent', parentId: 'sMain' },
+});
+check('committed turn/end on main session fires exactly one toast', sent.length === 1 && sent[0].body === '190 tok/s · 来自 m2', JSON.stringify(sent[0]));
 
-// switch off -> next turn completes silently
-notifyFns.setNotifyEnabled(false);
-push({ s1: { running: true, projectionValues: state.byId.s1.projectionValues } });
-push({ s1: { running: false, projectionValues: { turnSpeed: { turns: [
-  { turn: 16, decodeTokens: 100, decodeMs: 2000 },
-  { turn: 17, decodeTokens: 18300, decodeMs: 100000, route: { provider: 'kimi', model: 'k3.2-flash' } },
-  { turn: 18, decodeTokens: 20000, decodeMs: 100000, route: { provider: 'kimi', model: 'k3.2-flash' } },
-] } } } });
-check('switch off suppresses notification', sent.length === 1);
+// 4. Repeated state updates on idle do not re-notify
+push({ sMain: turnRow(false, [entry(1, 1000), entry(2, 19000)]) });
+check('idle repeats do not duplicate toast', sent.length === 1);
 
-// switch back on -> next turn notifies again
-notifyFns.setNotifyEnabled(true);
-push({ s1: { running: true, projectionValues: state.byId.s1.projectionValues } });
-push({ s1: { running: false, projectionValues: { turnSpeed: { turns: [
-  { turn: 18, decodeTokens: 20000, decodeMs: 100000, route: { provider: 'kimi', model: 'k3.2-flash' } },
-  { turn: 19, decodeTokens: 10800, decodeMs: 60000, route: { provider: 'deepseek', model: 'deepseek-v4.1-flash' } },
-] } } } });
-check('switch on resumes notifications for new turns', sent.length === 2 && sent[1]?.body === '180 tok/s · 来自 deepseek-v4.1-flash', JSON.stringify(sent[1]));
+// 5. Switch OFF during turn 3 -> completes silently; turning switch back ON never replays turn 3
+fns.setNotifyEnabled(false);
+push({ sMain: turnRow(true, [entry(1, 1000), entry(2, 19000)]) });
+push({ sMain: turnRow(false, [entry(1, 1000), entry(2, 19000), entry(3, 22000)]) });
+fns.setNotifyEnabled(true);
+push({ sMain: turnRow(false, [entry(1, 1000), entry(2, 19000), entry(3, 22000)]) });
+check('turns finished while muted are never replayed when unmuted', sent.length === 1, `sent=${sent.length}`);
 
-// --- background-only switch: foreground suppresses, background notifies -----
-function turnPair(n, tok) {
-  return { turn: n, decodeTokens: tok, decodeMs: 100000, route: { provider: 'kimi', model: 'k3.2-flash' } };
-}
-notifyFns.setNotifyBackgroundOnly(true);
-
-// (a) foreground=true -> suppressed
+// 6. background-only switch: foreground mutes turn/end, background lets turn 4 through
+fns.setNotifyBackgroundOnly(true);
 foreground = true;
-push({ s1: { running: true, projectionValues: { turnSpeed: { turns: [turnPair(19, 10800)] } } } });
-push({ s1: { running: false, projectionValues: { turnSpeed: { turns: [turnPair(19, 10800), turnPair(20, 19000)] } } } });
-check('bg-only ON + foreground -> suppressed', sent.length === 2, `sent=${sent.length}`);
-
-// (b) foreground=false (minimized / unfocused) -> notifies
+push({ sMain: turnRow(true, [entry(1, 1000), entry(2, 19000), entry(3, 22000)]) });
+push({ sMain: turnRow(false, [entry(1, 1000), entry(2, 19000), entry(3, 22000), entry(4, 25000)]) });
+check('foreground mute suppresses turn/end alert', sent.length === 1, `sent=${sent.length}`);
 foreground = false;
-push({ s1: { running: true, projectionValues: { turnSpeed: { turns: [turnPair(19, 10800), turnPair(20, 19000)] } } } });
-push({ s1: { running: false, projectionValues: { turnSpeed: { turns: [turnPair(19, 10800), turnPair(20, 19000), turnPair(21, 19000)] } } } });
-check('bg-only ON + background -> notifies', sent.length === 3, `sent=${sent.length}`);
+push({ sMain: turnRow(true, [entry(1, 1000), entry(2, 19000), entry(3, 22000), entry(4, 25000)]) });
+push({ sMain: turnRow(false, [entry(1, 1000), entry(2, 19000), entry(3, 22000), entry(4, 25000), entry(5, 19000)]) });
+check('background turn/end fires again', sent.length === 2 && sent[1].body === '190 tok/s · 来自 m5', JSON.stringify(sent[1]));
 
-// restore so no interference
-notifyFns.setNotifyBackgroundOnly(false);
-
-for (const d of effects) d();
 console.log(failures === 0 ? '\nALL CHECKS PASSED' : `\n${failures} CHECK(S) FAILED`);
 process.exit(failures === 0 ? 0 : 1);
