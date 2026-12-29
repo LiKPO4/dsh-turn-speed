@@ -28,6 +28,7 @@ const React = {
   useState: (initial) => [typeof initial === 'function' ? initial() : initial, () => {}],
   useEffect: () => {},
   useMemo: (factory) => factory(),
+  useSyncExternalStore: (_subscribe, getSnapshot) => getSnapshot(),
   memo: (component) => component,
 };
 
@@ -95,6 +96,30 @@ check('unknown turn stays silent', tail({ turn: { turn: 9 }, t, useChat, useProj
 const dock = slots.get('conversation.composer.dock')({ t, useChat, useProjection });
 check('dock pill renders between steps', dock !== null, true);
 check('dock pill text', dock?.children?.[1], '202 tok/s');
+
+// --- keep-last-speed switch (dock pill after a turn finishes) ----------------
+globalThis.localStorage = {
+  _m: new Map(),
+  getItem(k) { return this._m.get(k) ?? null; },
+  setItem(k, v) { this._m.set(k, String(v)); },
+};
+const dockSlot = slots.get('conversation.composer.dock');
+const closedProjection = { turns: [{ turn: 2, decodeMs: 862, decodeTokens: 158 }], open: null };
+const idleProjection = (key) => (key === 'turnSpeed' ? closedProjection : undefined);
+
+// default (no key in storage) -> enabled -> shows last turn's exact speed (158/862*1000 = 183)
+const keepOn = dockSlot({ t, useChat, useProjection: idleProjection });
+check('keep-last default ON: dock keeps showing last turn speed', keepOn?.children?.[1], '183 tok/s');
+check('keep-last default ON: marks showing-last', keepOn?.props?.['data-showing-last'], 'true');
+
+// switched off -> returns null when idle
+globalThis.localStorage.setItem('dsh-turn-speed:keep-last-speed', '0');
+check('keep-last OFF: dock stays silent after turn ends', dockSlot({ t, useChat, useProjection: idleProjection }), null);
+
+// switched on but no settled turn yet -> still null (no invented numbers)
+globalThis.localStorage.setItem('dsh-turn-speed:keep-last-speed', '1');
+const emptyProj = () => ({ turns: [], open: null });
+check('keep-last ON but no settled data yet -> null', dockSlot({ t, useChat, useProjection: emptyProj }), null);
 
 console.log(failures === 0 ? '\nALL CHECKS PASSED' : `\n${failures} CHECK(S) FAILED`);
 process.exit(failures === 0 ? 0 : 1);
