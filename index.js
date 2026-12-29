@@ -51,7 +51,13 @@ const PROTOCOL_KEY = 'HKCU\\Software\\Classes\\dsh-turn-speed';
 // AppID. Electron's unpackaged AUMID gets its launch protocol silently dropped by
 // the shell, whereas PowerShell's built-in AUMID is allowed. Only the toast banner
 // and title/body come from here — clicking runs our native .exe (no PowerShell).
-const DSH_APP_ID = '{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\WindowsPowerShell\\v1.0\\powershell.exe';
+// Our own AppUserModelID, registered in HKCU with custom DisplayName + IconUri.
+// Unlike electron.app.DeepSeek Harness (whose protocol launch is ignored by Windows
+// for non-Electron-Notification toasts), this registered Win32 AUMID is allowed
+// to launch dsh-turn-speed://focus on click AND renders our icon and label.
+const DSH_APP_ID = 'LiKPO4.DshTurnSpeed';
+const APPID_REG_KEY = 'HKCU\\Software\\Classes\\AppUserModelId\\LiKPO4.DshTurnSpeed';
+const ICON_PNG_B64 = 'AAABAAEAQEAAAAEAIABHAQAAFgAAAIlQTkcNChoKAAAADUlIRFIAAABAAAAAQAgGAAAAqmlx3gAAAQ5JREFUeJzt2zEOwjAQRNEchltyOI4GEqJIYYKNvPvH61mJmvkvlOE4Bu92fzyVP6M9yweHgdDDUQh6LIpAj0QR6HEoAj0KR6AHoQD0GByBHmKAz+d8BsgCoKNb8VkAbwQ63ACN+K0Avt3WAJnfjwLQT98AJMDVlQf4dQaoDKAUb4BsgJ4rC9B7BqgIMPsMsBKAcnw4gHq8ASIBVohfBiDyVxoCMPuWA5gJFL1FGiBjiyxA1hYDKAJkbpEDyN5igJ3jpQCIeAOoAFDxEgBkPA5Ax6cDqD19FIAORwHoaAOcATLfFZSMV3pZ0gAGgAB2RPA/Rnb+31AzfheEy/jqCF3xVRGG4itB/B2+Kshozwt9x3wOcBV09wAAAABJRU5ErkJggg==';
 
 const FOCUS_CS_SOURCE = `
 using System;
@@ -175,6 +181,12 @@ function prepareNativeFocusHelper() {
       activatorCmd = '"' + wscript + '" //B //Nologo "' + vbsPath + '"';
     }
 
+    // Write our notification icon (.ico) and register AppID display name + icon
+    const icoPath = join(dir, 'icon.ico');
+    writeFileSync(icoPath, Buffer.from(ICON_PNG_B64, 'base64'));
+    regAdd(['add', APPID_REG_KEY, '/ve', '/d', '本轮速度', '/f']);
+    regAdd(['add', APPID_REG_KEY, '/v', 'DisplayName', '/t', 'REG_SZ', '/d', '本轮速度', '/f']);
+    regAdd(['add', APPID_REG_KEY, '/v', 'IconUri', '/t', 'REG_SZ', '/d', icoPath, '/f']);
     regAdd(['add', PROTOCOL_KEY, '/ve', '/d', 'URL:DshTurnSpeed Protocol', '/f']);
     regAdd(['add', PROTOCOL_KEY, '/v', 'URL Protocol', '/t', 'REG_SZ', '/d', '', '/f']);
     regAdd(['add', PROTOCOL_KEY + '\\shell\\open\\command', '/ve', '/d', activatorCmd, '/f']);
