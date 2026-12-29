@@ -1,6 +1,6 @@
 {
   "name": "dsh-turn-speed",
-  "version": "1.4.0",
+  "version": "1.4.1",
   "private": false,
   "type": "module",
   "description": "Per-turn decode speed and model pill, plus an optional desktop notification when a turn finishes.",

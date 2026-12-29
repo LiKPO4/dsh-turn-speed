@@ -200,11 +200,13 @@ function sendNativeToast(title, body, done) {
     const vbsPath = join(dir, 'notify-' + stamp + '.vbs');
     const xmlStr = '<toast launch="dsh-turn-speed://focus" activationType="protocol"><visual><binding template="ToastGeneric"><text>'
       + xmlEscape(title) + '</text><text>' + xmlEscape(body) + '</text></binding></visual></toast>';
-    const safeXml = xmlStr.replace(/`/g, '``').replace(/\$/g, '`$').replace(/"/g, '`"');
+    // Base64-encode the XML so the .ps1 contains ONLY pure ASCII: Windows
+    // PowerShell 5.1 reads BOM-less .ps1 files as GBK (ANSI), which mangles UTF-8.
+    const xmlB64 = Buffer.from(xmlStr, 'utf8').toString('base64');
     const ps = [
       '[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null',
       '[Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom, ContentType = WindowsRuntime] | Out-Null',
-      '$xmlStr = "' + safeXml + '"',
+      '$xmlStr = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String("' + xmlB64 + '"))',
       '$xml = New-Object Windows.Data.Xml.Dom.XmlDocument',
       '$xml.LoadXml($xmlStr)',
       '$toast = New-Object Windows.UI.Notifications.ToastNotification $xml',
