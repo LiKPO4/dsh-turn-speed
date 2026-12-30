@@ -17,10 +17,9 @@
  */
 import { z } from './vendored/zod/index.js';
 import { execFile, execFileSync } from 'node:child_process';
-import { writeFileSync, readFileSync, existsSync, mkdirSync, unlinkSync, appendFileSync } from 'node:fs';
+import { writeFileSync, readFileSync, existsSync, mkdirSync, unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createRequire } from 'node:module';
 
 /** The `turnSpeed` unit registered on `ctx.sessionProjections`. */
 export const turnSpeedProjection = turnSpeedProjectionDefinition();
@@ -155,59 +154,105 @@ function prepareNativeFocusHelper() {
     if (process.platform !== 'win32') return;
     const dir = helperDir();
     mkdirSync(dir, { recursive: true });
-    const csPath = join(dir, 'DshFocus.cs');
-    const exePath = join(dir, 'DshTurnSpeedFocus.exe');
-    const oldCs = existsSync(csPath) ? readFileSync(csPath, 'utf8') : null;
 
-    if (oldCs !== FOCUS_CS_SOURCE || !existsSync(exePath)) {
-      writeFileSync(csPath, FOCUS_CS_SOURCE, 'utf8');
-      const csc = join('C:', 'Windows', 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe');
-      const cscPath = existsSync(csc) ? csc : 'csc.exe';
-      try {
-        execFileSync(cscPath, ['/nologo', '/target:winexe', '/optimize+', '/out:' + exePath, csPath], {
-          stdio: 'ignore', timeout: 30000, windowsHide: true,
-        });
-      } catch { /* fallback below */ }
-    }
-
-    let activatorCmd;
-    if (existsSync(exePath)) {
-      activatorCmd = '"' + exePath + '" "%1"';
-    } else {
-      const psPath = join(dir, 'focus.ps1');
-      writeFileSync(psPath, buildFocusPs1(), 'utf8');
-      const vbsPath = join(dir, 'focus.vbs');
-      writeFileSync(vbsPath, buildVbsRunner(psPath), 'ascii');
-      const wscript = join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'wscript.exe');
-      activatorCmd = '"' + wscript + '" //B //Nologo "' + vbsPath + '"';
-    }
-
-    // Write our notification icon (.ico) and register AppID display name + icon
+    // 1. Icon + AppID display name/icon in HKCU
     const icoPath = join(dir, 'icon.ico');
     writeFileSync(icoPath, Buffer.from(ICON_PNG_B64, 'base64'));
     regAdd(['add', APPID_REG_KEY, '/ve', '/d', '本轮速度', '/f']);
     regAdd(['add', APPID_REG_KEY, '/v', 'DisplayName', '/t', 'REG_SZ', '/d', '本轮速度', '/f']);
     regAdd(['add', APPID_REG_KEY, '/v', 'IconUri', '/t', 'REG_SZ', '/d', icoPath, '/f']);
+
+    // 2. Optional tiny native GUI activator (fast 40ms path). Never required for
+    //    activation: focus.ps1 falls back to pure Win32 when blocked.
+    const csPath = join(dir, 'DshFocus.cs');
+    const exePath = join(dir, 'DshTurnSpeedFocus.exe');
+    const oldCs = existsSync(csPath) ? readFileSync(csPath, 'utf8') : null;
+    if (oldCs !== FOCUS_CS_SOURCE || !existsSync(exePath)) {
+      writeFileSync(csPath, FOCUS_CS_SOURCE, 'utf8');
+      const csc = join('C:', 'Windows', 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe');
+      try {
+        execFileSync(csc, ['/nologo', '/target:winexe', '/optimize+', '/out:' + exePath, csPath], {
+          stdio: 'ignore', timeout: 20000, windowsHide: true,
+        });
+      } catch { /* corporate policy may block compiling; pure PS fallback below */ }
+    }
+
+    // 3. Protocol points at System32 conhost --headless (no black window, no wscript).
+    const psPath = join(dir, 'focus.ps1');
+    writeFileSync(psPath, buildFocusPs1(exePath, dir), 'ascii');
+    const conhost = join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'conhost.exe');
+    const activatorCmd = '"' + conhost + '" --headless powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File "' + psPath + '" "%1"';
     regAdd(['add', PROTOCOL_KEY, '/ve', '/d', 'URL:DshTurnSpeed Protocol', '/f']);
     regAdd(['add', PROTOCOL_KEY, '/v', 'URL Protocol', '/t', 'REG_SZ', '/d', '', '/f']);
     regAdd(['add', PROTOCOL_KEY + '\\shell\\open\\command', '/ve', '/d', activatorCmd, '/f']);
   } catch { /* non-Windows or locked registry */ }
 }
 
-function buildVbsRunner(psPath) {
-  return 'CreateObject("WScript.Shell").Run "powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File """ & "'
-    + psPath + '" & """", 0, True\r\n';
+function buildFocusPs1(exePath, dir) {
+  const exeF = exePath.replace(/\\/g, '/');
+  const logF = join(dir, 'diagnostic.log').replace(/\\/g, '/');
+  const dllF = join(dir, 'Win32Helper.dll').replace(/\\/g, '/');
+  return [
+    "$ErrorActionPreference = 'SilentlyContinue'",
+    "$log = '" + logF + "'",
+    "function Log($m) { try { Add-Content -Path $log -Value ((Get-Date -Format 'yyyy-MM-dd HH:mm:ss.fff') + ' ' + $m) -Encoding ascii } catch {} }",
+    "Log 'focus.ps1 triggered'",
+    "$dllPath = '" + dllF + "'",
+    "$code = @\"",
+    "using System;",
+    "using System.Runtime.InteropServices;",
+    "using System.Collections.Generic;",
+    "public class Win32Act {",
+    "  public delegate bool EnumProc(IntPtr hWnd, IntPtr lParam);",
+    "  [DllImport(\"user32.dll\")] public static extern bool EnumWindows(EnumProc cb, IntPtr lp);",
+    "  [DllImport(\"user32.dll\")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint p);",
+    "  [DllImport(\"user32.dll\")] public static extern int GetWindowTextLength(IntPtr h);",
+    "  [DllImport(\"user32.dll\")] public static extern bool SetWindowPos(IntPtr h, IntPtr a, int x, int y, int cx, int cy, uint f);",
+    "  [DllImport(\"user32.dll\")] public static extern bool BringWindowToTop(IntPtr h);",
+    "  [DllImport(\"user32.dll\")] public static extern bool SetForegroundWindow(IntPtr h);",
+    "  [DllImport(\"user32.dll\")] public static extern IntPtr GetForegroundWindow();",
+    "  [DllImport(\"user32.dll\")] public static extern bool IsWindowVisible(IntPtr h);",
+    "  [DllImport(\"user32.dll\")] public static extern bool AttachThreadInput(uint a, uint b, bool f);",
+    "  [DllImport(\"kernel32.dll\")] public static extern uint GetCurrentThreadId();",
+    "  [DllImport(\"user32.dll\")] public static extern bool SystemParametersInfo(uint a, uint p, ref uint v, uint w);",
+    "  public static IntPtr MainHwnd() {",
+    "    var pids = new HashSet<uint>();",
+    "    foreach (var p in System.Diagnostics.Process.GetProcessesByName(\"DeepSeek Harness\")) pids.Add((uint)p.Id);",
+    "    var list = new List<IntPtr>();",
+    "    EnumWindows((h, l) => { uint pr; GetWindowThreadProcessId(h, out pr); if (pids.Contains(pr) && GetWindowTextLength(h) > 4) list.Add(h); return true; }, IntPtr.Zero);",
+    "    foreach (var c in list) if (IsWindowVisible(c)) return c;",
+    "    return list.Count > 0 ? list[0] : IntPtr.Zero;",
+    "  }",
+    "  public static bool Focus() {",
+    "    IntPtr h = MainHwnd(); if (h == IntPtr.Zero) return false;",
+    "    uint oldT = 0, zero = 0; SystemParametersInfo(0x2000, 0, ref oldT, 0); SystemParametersInfo(0x2001, 0, ref zero, 0);",
+    "    SetWindowPos(h, IntPtr.Zero, 0, 0, 0, 0, 0x43);",
+    "    uint cur = GetCurrentThreadId(); uint fp, tp;",
+    "    uint ft = GetWindowThreadProcessId(GetForegroundWindow(), out fp); uint tt = GetWindowThreadProcessId(h, out tp);",
+    "    AttachThreadInput(cur, tt, true); if (ft != 0 && ft != cur) AttachThreadInput(cur, ft, true);",
+    "    BringWindowToTop(h); SetForegroundWindow(h);",
+    "    AttachThreadInput(cur, tt, false); if (ft != 0 && ft != cur) AttachThreadInput(cur, ft, false);",
+    "    SystemParametersInfo(0x2001, 0, ref oldT, 0); return true;",
+    "  }",
+    "}",
+    "\"@",
+    "if (Test-Path $dllPath) { Add-Type -Path $dllPath } else { try { Add-Type -TypeDefinition $code -OutputAssembly $dllPath } catch { Add-Type -TypeDefinition $code } }",
+    "if (Test-Path '" + exeF + "') { try { & '" + exeF + "' | Out-Null } catch { Log 'exe blocked by policy' } }",
+    "Start-Sleep -Milliseconds 200",
+    "$h = [Win32Act]::MainHwnd()",
+    "if ($h -ne [IntPtr]::Zero -and ([Win32Act]::GetForegroundWindow() -eq $h)) { Log 'activated via exe fast path'; exit 0 }",
+    "Log 'fallback to Win32 DLL focus'",
+    "[void][Win32Act]::Focus()",
+    "Start-Sleep -Milliseconds 150",
+    "Log ('done: vis=' + [Win32Act]::IsWindowVisible($h) + ' fgIsDsh=' + ([Win32Act]::GetForegroundWindow() -eq $h))",
+  ].join('\r\n');
 }
 
 function runFocusHelper(done) {
   const dir = helperDir();
-  const exePath = join(dir, 'DshTurnSpeedFocus.exe');
-  if (existsSync(exePath)) {
-    execFile(exePath, [], { timeout: 10000, windowsHide: true }, () => done());
-    return;
-  }
-  const vbsPath = join(dir, 'focus.vbs');
-  execFile('wscript.exe', ['//B', '//Nologo', vbsPath], { timeout: 15000, windowsHide: true }, () => done());
+  const psPath = join(dir, 'focus.ps1');
+  const conhost = join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'conhost.exe');
+  execFile(conhost, ['--headless', 'powershell.exe', '-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', psPath], { timeout: 20000, windowsHide: true }, () => done());
 }
 
 function xmlEscape(value) {
@@ -225,26 +270,23 @@ function sendNativeToast(title, body, done) {
     mkdirSync(dir, { recursive: true });
     const stamp = String(Date.now()) + '-' + String(Math.floor(Math.random() * 1e6));
     const psPath = join(dir, 'notify-' + stamp + '.ps1');
-    const vbsPath = join(dir, 'notify-' + stamp + '.vbs');
+    const icoPath = join(dir, 'icon.ico').replace(/\\/g, '/');
     const xmlStr = '<toast launch="dsh-turn-speed://focus" activationType="protocol"><visual><binding template="ToastGeneric"><text>'
-      + xmlEscape(title) + '</text><text>' + xmlEscape(body) + '</text></binding></visual></toast>';
-    // Base64-encode the XML so the .ps1 contains ONLY pure ASCII: Windows
-    // PowerShell 5.1 reads BOM-less .ps1 files as GBK (ANSI), which mangles UTF-8.
+      + xmlEscape(title) + '</text><text>' + xmlEscape(body) + '</text><appLogoOverride src="file:///' + icoPath + '"/></binding></visual></toast>';
     const xmlB64 = Buffer.from(xmlStr, 'utf8').toString('base64');
     const ps = [
       '[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null',
       '[Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom, ContentType = WindowsRuntime] | Out-Null',
-      '$xmlStr = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String("' + xmlB64 + '"))',
-      '$xml = New-Object Windows.Data.Xml.Dom.XmlDocument',
-      '$xml.LoadXml($xmlStr)',
-      '$toast = New-Object Windows.UI.Notifications.ToastNotification $xml',
-      "[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('" + DSH_APP_ID + "').Show($toast)",
+      ' = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String("' + xmlB64 + '"))',
+      ' = New-Object Windows.Data.Xml.Dom.XmlDocument',
+      '.LoadXml()',
+      ' = New-Object Windows.UI.Notifications.ToastNotification ',
+      "[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('" + DSH_APP_ID + "').Show()",
     ].join('\r\n');
     writeFileSync(psPath, ps, 'utf8');
-    writeFileSync(vbsPath, buildVbsRunner(psPath), 'ascii');
-
-    execFile('wscript.exe', ['//B', '//Nologo', vbsPath], { timeout: 20000, windowsHide: true }, (error) => {
-      try { unlinkSync(psPath); unlinkSync(vbsPath); } catch { /* ignore */ }
+    // Direct execFile with windowsHide: no wscript / .vbs dependency (WSH often disabled in companies)
+    execFile('powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', psPath], { timeout: 20000, windowsHide: true }, (error) => {
+      try { unlinkSync(psPath); } catch { /* ignore */ }
       done(error ? { ok: false, reason: error.message } : { ok: true });
     });
   } catch (error) {
@@ -273,70 +315,6 @@ function sendJson(res, payload) {
   } catch { /* response already closed */ }
 }
 
-
-// --- Temporary click-diagnostic beacon (writes %TEMP%/dsh-beacon.log) ---
-function writeBeacon(tag) {
-  try {
-    const line = new Date().toISOString() + ' ' + tag + '\n';
-    appendFileSync(join(process.env.TEMP || tmpdir(), 'dsh-beacon.log'), line, 'utf8');
-  } catch {}
-}
-
-// Pure in-process Win32 activation via DSH's own bundled koffi (no child process)
-function koffiFocusInProcess() {
-  try {
-    const mod = require('module');
-    const req = createRequire(process.resourcesPath ? join(process.resourcesPath, 'app.asar', 'dsh', 'package.json') : process.cwd());
-    const koffiPath = join(process.resourcesPath || '', 'app.asar.unpacked', 'dsh', 'node_modules', 'koffi');
-    const koffi = req(existsSync(join(koffiPath, 'package.json')) ? koffiPath : 'koffi');
-    const user32 = koffi.load('user32.dll');
-    const kernel32 = koffi.load('kernel32.dll');
-    const FindWindowExW = user32.func('FindWindowExW', 'intptr', ['intptr', 'intptr', 'intptr', 'intptr']);
-    const GetWindowThreadProcessId = user32.func('GetWindowThreadProcessId', 'uint32', ['intptr', 'void*']);
-    const GetWindowTextLengthW = user32.func('GetWindowTextLengthW', 'int', ['intptr']);
-    const SetWindowPos = user32.func('SetWindowPos', 'bool', ['intptr', 'intptr', 'int', 'int', 'int', 'int', 'uint32']);
-    const BringWindowToTop = user32.func('BringWindowToTop', 'bool', ['intptr']);
-    const SetForegroundWindow = user32.func('SetForegroundWindow', 'bool', ['intptr']);
-    const GetForegroundWindow = user32.func('GetForegroundWindow', 'intptr', []);
-    const AttachThreadInput = user32.func('AttachThreadInput', 'bool', ['uint32', 'uint32', 'bool']);
-    const GetCurrentThreadId = kernel32.func('GetCurrentThreadId', 'uint32', []);
-    const SystemParametersInfoW = user32.func('SystemParametersInfoW', 'bool', ['uint32', 'uint32', 'void*', 'uint32']);
-
-    // Collect DSH pids via tasklist? Use koffi kernel32? Simpler: check against all non-null windows with 'DeepSeek Harness' in title? Use GetWindowTextW.
-    const GetWindowTextW = user32.func('GetWindowTextW', 'int', ['intptr', 'void*', 'int']);
-    const title = Buffer.alloc(512);
-    let prev = 0, h = 0;
-    for (let i = 0; i < 1000; i++) {
-      const w = FindWindowExW(0, prev, 0, 0);
-      if (!w || Number(w) === 0) break;
-      prev = Number(w);
-      GetWindowTextW(prev, title, 256);
-      const str = title.toString('utf16le').replace(/\0.*$/, '');
-      if (str.endsWith('DeepSeek Harness') && GetWindowTextLengthW(prev) > 4) { h = prev; break; }
-    }
-    if (!h) { writeBeacon('koffi-no-hwnd'); return false; }
-    const oldT = Buffer.alloc(4), zeroT = Buffer.alloc(4);
-    SystemParametersInfoW(0x2000, 0, oldT, 0);
-    SystemParametersInfoW(0x2001, 0, zeroT, 0);
-    SetWindowPos(h, 0, 0, 0, 0, 0, 0x43);
-    const curT = GetCurrentThreadId();
-    const fgT = GetWindowThreadProcessId(GetForegroundWindow(), null);
-    const tgtT = GetWindowThreadProcessId(h, null);
-    AttachThreadInput(curT, tgtT, true);
-    if (fgT && fgT !== curT) AttachThreadInput(curT, fgT, true);
-    BringWindowToTop(h);
-    SetForegroundWindow(h);
-    AttachThreadInput(curT, tgtT, false);
-    if (fgT && fgT !== curT) AttachThreadInput(curT, fgT, false);
-    SystemParametersInfoW(0x2001, 0, oldT, 0);
-    writeBeacon('koffi-focused h=' + h);
-    return true;
-  } catch (e) {
-    writeBeacon('koffi-err ' + (e && e.message));
-    return false;
-  }
-}
-
 function setupWindowFocusRoute(ctx) {
   if (typeof ctx?.inject !== 'function') return;
   ctx.inject(['webServer'], (scope) => {
@@ -356,7 +334,6 @@ function setupWindowFocusRoute(ctx) {
           lastRun = now;
           runFocusHelper(() => { running = false; });
         }
-        koffiFocusInProcess();
         sendJson(res, { ok: true });
       },
     });
@@ -373,44 +350,8 @@ function setupWindowFocusRoute(ctx) {
       },
     });
 
-    const disposeBeacon = server.register({ kind: 'exact', path: '/turn-speed/beacon', auth: 'anonymous', handler: (req, res) => { const u = new URL(req.url, 'http://localhost'); writeBeacon('beacon ' + u.search + ' remote=' + (req.headers['user-agent'] || '').slice(0, 40)); sendJson(res, { ok: true }); } });
-    scope.effect(() => () => { disposeFocus(); disposeNotify(); disposeBeacon(); }, 'turn-speed: native notify routes');
+    scope.effect(() => () => { disposeFocus(); disposeNotify(); }, 'turn-speed: native notify routes');
   });
-}
-
-function buildFocusPs1() {
-  return [
-    "$ErrorActionPreference = 'SilentlyContinue'",
-    "Add-Type -TypeDefinition @\"",
-    "using System;",
-    "using System.Runtime.InteropServices;",
-    "public static class FWin {",
-    "  public delegate bool EnumProc(System.IntPtr h, System.IntPtr p);",
-    "  [DllImport(\"user32.dll\")] public static extern bool EnumWindows(EnumProc cb, System.IntPtr lp);",
-    "  [DllImport(\"user32.dll\")] public static extern uint GetWindowThreadProcessId(System.IntPtr h, out uint p);",
-    "  [DllImport(\"user32.dll\")] public static extern int GetWindowTextLength(System.IntPtr h);",
-    "  [DllImport(\"user32.dll\")] public static extern bool SetWindowPos(System.IntPtr h, System.IntPtr a, int x, int y, int cx, int cy, uint f);",
-    "  [DllImport(\"user32.dll\")] public static extern bool BringWindowToTop(System.IntPtr h);",
-    "  [DllImport(\"user32.dll\")] public static extern bool SetForegroundWindow(System.IntPtr h);",
-    "}",
-    "\"@",
-    "$script:c = New-Object System.Collections.ArrayList",
-    "$cb = [FWin+EnumProc]{",
-    "  param($h, $l)",
-    "  $pr = [uint32]0",
-    "  [FWin]::GetWindowThreadProcessId($h, [ref]$pr) | Out-Null",
-    "  $p = Get-Process -Id $pr -ErrorAction SilentlyContinue",
-    "  if ($p -and $p.ProcessName -eq 'DeepSeek Harness' -and [FWin]::GetWindowTextLength($h) -gt 4) { [void]$script:c.Add($h) }",
-    "  return $true",
-    "}",
-    "[FWin]::EnumWindows($cb, [System.IntPtr]::Zero) | Out-Null",
-    "if ($script:c.Count -gt 0) {",
-    "  $h = $script:c[0]",
-    "  [FWin]::SetWindowPos($h, [System.IntPtr]::Zero, 0, 0, 0, 0, 0x43) | Out-Null",
-    "  [FWin]::BringWindowToTop($h) | Out-Null",
-    "  [FWin]::SetForegroundWindow($h) | Out-Null",
-    "}",
-  ].join('\r\n');
 }
 
 function turnSpeedProjectionDefinition() {
