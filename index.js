@@ -135,6 +135,46 @@ public static class Program
 }
 `;
 
+const WIN32_HELPER_CS_SOURCE = `using System;
+using System.Runtime.InteropServices;
+using System.Collections.Generic;
+
+public class Win32Act {
+  public delegate bool EnumProc(IntPtr hWnd, IntPtr lParam);
+  [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc cb, IntPtr lp);
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint p);
+  [DllImport("user32.dll")] public static extern int GetWindowTextLength(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr a, int x, int y, int cx, int cy, uint f);
+  [DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool AttachThreadInput(uint a, uint b, bool f);
+  [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
+  [DllImport("user32.dll")] public static extern bool SystemParametersInfo(uint a, uint p, ref uint v, uint w);
+
+  public static IntPtr MainHwnd() {
+    var pids = new HashSet<uint>();
+    foreach (var p in System.Diagnostics.Process.GetProcessesByName("DeepSeek Harness")) pids.Add((uint)p.Id);
+    var list = new List<IntPtr>();
+    EnumWindows((h, l) => { uint pr; GetWindowThreadProcessId(h, out pr); if (pids.Contains(pr) && GetWindowTextLength(h) > 4) list.Add(h); return true; }, IntPtr.Zero);
+    foreach (var c in list) if (IsWindowVisible(c)) return c;
+    return list.Count > 0 ? list[0] : IntPtr.Zero;
+  }
+
+  public static bool Focus() {
+    IntPtr h = MainHwnd(); if (h == IntPtr.Zero) return false;
+    uint oldT = 0, zero = 0; SystemParametersInfo(0x2000, 0, ref oldT, 0); SystemParametersInfo(0x2001, 0, ref zero, 0);
+    SetWindowPos(h, IntPtr.Zero, 0, 0, 0, 0, 0x43);
+    uint cur = GetCurrentThreadId(); uint fp, tp;
+    uint ft = GetWindowThreadProcessId(GetForegroundWindow(), out fp); uint tt = GetWindowThreadProcessId(h, out tp);
+    AttachThreadInput(cur, tt, true); if (ft != 0 && ft != cur) AttachThreadInput(cur, ft, true);
+    BringWindowToTop(h); SetForegroundWindow(h);
+    AttachThreadInput(cur, tt, false); if (ft != 0 && ft != cur) AttachThreadInput(cur, ft, false);
+    SystemParametersInfo(0x2001, 0, ref oldT, 0); return true;
+  }
+}`;
+
 function helperDir() {
   const base = process.env.LOCALAPPDATA || tmpdir();
   return join(base, 'dsh-turn-speed');
@@ -164,18 +204,25 @@ function prepareNativeFocusHelper() {
 
     // 2. Optional tiny native GUI activator (fast 40ms path). Never required for
     //    activation: focus.ps1 falls back to pure Win32 when blocked.
-    const csPath = join(dir, 'DshFocus.cs');
+    const csPath = join(dir, 'Win32Helper.cs');
+    const dllPath = join(dir, 'Win32Helper.dll');
+    const csContent = WIN32_HELPER_CS_SOURCE;
+    writeFileSync(csPath, csContent, 'utf8');
+    // Compile managed helper DLL once at activation (csc compiles pure library fast)
+    const csc = join('C:', 'Windows', 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe');
+    try {
+      if (!existsSync(dllPath)) {
+        execFileSync(csc, ['/nologo', '/target:library', '/optimize+', '/out:' + dllPath, csPath], { stdio: 'ignore', timeout: 25000, windowsHide: true });
+      }
+    } catch { /* DLL optional; fallback code still runs */ }
+
+    // Tiny native GUI exe (optional fast path)
     const exePath = join(dir, 'DshTurnSpeedFocus.exe');
-    const oldCs = existsSync(csPath) ? readFileSync(csPath, 'utf8') : null;
-    if (oldCs !== FOCUS_CS_SOURCE || !existsSync(exePath)) {
-      writeFileSync(csPath, FOCUS_CS_SOURCE, 'utf8');
-      const csc = join('C:', 'Windows', 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe');
-      try {
-        execFileSync(csc, ['/nologo', '/target:winexe', '/optimize+', '/out:' + exePath, csPath], {
-          stdio: 'ignore', timeout: 20000, windowsHide: true,
-        });
-      } catch { /* corporate policy may block compiling; pure PS fallback below */ }
-    }
+    const exeCs = join(dir, 'DshFocus.cs');
+    writeFileSync(exeCs, FOCUS_CS_SOURCE, 'utf8');
+    try {
+      execFileSync(csc, ['/nologo', '/target:winexe', '/optimize+', '/out:' + exePath, exeCs], { stdio: 'ignore', timeout: 20000, windowsHide: true });
+    } catch { /* optional */ }
 
     // 3. Protocol points at System32 conhost --headless (no black window, no wscript).
     const psPath = join(dir, 'focus.ps1');
@@ -193,58 +240,31 @@ function buildFocusPs1(exePath, dir) {
   const logF = join(dir, 'diagnostic.log').replace(/\\/g, '/');
   const dllF = join(dir, 'Win32Helper.dll').replace(/\\/g, '/');
   return [
-    "$ErrorActionPreference = 'SilentlyContinue'",
+    "$ErrorActionPreference = 'Continue'",
     "$log = '" + logF + "'",
     "function Log($m) { try { Add-Content -Path $log -Value ((Get-Date -Format 'yyyy-MM-dd HH:mm:ss.fff') + ' ' + $m) -Encoding ascii } catch {} }",
-    "Log 'focus.ps1 triggered'",
-    "$dllPath = '" + dllF + "'",
-    "$code = @\"",
-    "using System;",
-    "using System.Runtime.InteropServices;",
-    "using System.Collections.Generic;",
-    "public class Win32Act {",
-    "  public delegate bool EnumProc(IntPtr hWnd, IntPtr lParam);",
-    "  [DllImport(\"user32.dll\")] public static extern bool EnumWindows(EnumProc cb, IntPtr lp);",
-    "  [DllImport(\"user32.dll\")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint p);",
-    "  [DllImport(\"user32.dll\")] public static extern int GetWindowTextLength(IntPtr h);",
-    "  [DllImport(\"user32.dll\")] public static extern bool SetWindowPos(IntPtr h, IntPtr a, int x, int y, int cx, int cy, uint f);",
-    "  [DllImport(\"user32.dll\")] public static extern bool BringWindowToTop(IntPtr h);",
-    "  [DllImport(\"user32.dll\")] public static extern bool SetForegroundWindow(IntPtr h);",
-    "  [DllImport(\"user32.dll\")] public static extern IntPtr GetForegroundWindow();",
-    "  [DllImport(\"user32.dll\")] public static extern bool IsWindowVisible(IntPtr h);",
-    "  [DllImport(\"user32.dll\")] public static extern bool AttachThreadInput(uint a, uint b, bool f);",
-    "  [DllImport(\"kernel32.dll\")] public static extern uint GetCurrentThreadId();",
-    "  [DllImport(\"user32.dll\")] public static extern bool SystemParametersInfo(uint a, uint p, ref uint v, uint w);",
-    "  public static IntPtr MainHwnd() {",
-    "    var pids = new HashSet<uint>();",
-    "    foreach (var p in System.Diagnostics.Process.GetProcessesByName(\"DeepSeek Harness\")) pids.Add((uint)p.Id);",
-    "    var list = new List<IntPtr>();",
-    "    EnumWindows((h, l) => { uint pr; GetWindowThreadProcessId(h, out pr); if (pids.Contains(pr) && GetWindowTextLength(h) > 4) list.Add(h); return true; }, IntPtr.Zero);",
-    "    foreach (var c in list) if (IsWindowVisible(c)) return c;",
-    "    return list.Count > 0 ? list[0] : IntPtr.Zero;",
+    "Log 'focus.ps1 start'",
+    "try {",
+    // Pure system COM AppActivate first (0.05s, zero compile, always allowed): if window visible, brings it up
+    // Plus prebuilt DLL LoadFile for unhiding tray-hidden windows (no Add-Type -> no csc child processes)
+    "  $loaded = $false",
+    "  if (Test-Path '" + dllF + "') { try { [void][System.Reflection.Assembly]::LoadFile('" + dllF + "'); $loaded = $true } catch { Log ('dll load failed: ' + $_.Exception.Message) } }",
+    "  if (-not $loaded) { try { Add-Type -TypeDefinition ([IO.File]::ReadAllText('" + join(dir, 'Win32Helper.cs').replace(/\\/g, '/') + "')) ; $loaded = $true } catch { Log ('AddType failed: ' + $_.Exception.Message) } }",
+    // Prefer native exe fast path ONLY if it runs quickly and window ends up foregrounded; guard with COM/Win32 direct otherwise
+    "  if (Test-Path '" + exeF + "') { $p = Start-Process -FilePath '" + exeF + "' -PassThru -WindowStyle Hidden; if (-not $p.WaitForExit(1200)) { try { $p.Kill() } catch {} } }",
+    "  $h = $null",
+    "  if ($loaded) { $h = [Win32Act]::MainHwnd() }",
+    "  if ($null -ne $h -and $h -ne [IntPtr]::Zero -and [Win32Act]::GetForegroundWindow() -ne $h) {",
+    "    Log 'running Win32Act.Focus fallback'",
+    "    [void][Win32Act]::Focus()",
     "  }",
-    "  public static bool Focus() {",
-    "    IntPtr h = MainHwnd(); if (h == IntPtr.Zero) return false;",
-    "    uint oldT = 0, zero = 0; SystemParametersInfo(0x2000, 0, ref oldT, 0); SystemParametersInfo(0x2001, 0, ref zero, 0);",
-    "    SetWindowPos(h, IntPtr.Zero, 0, 0, 0, 0, 0x43);",
-    "    uint cur = GetCurrentThreadId(); uint fp, tp;",
-    "    uint ft = GetWindowThreadProcessId(GetForegroundWindow(), out fp); uint tt = GetWindowThreadProcessId(h, out tp);",
-    "    AttachThreadInput(cur, tt, true); if (ft != 0 && ft != cur) AttachThreadInput(cur, ft, true);",
-    "    BringWindowToTop(h); SetForegroundWindow(h);",
-    "    AttachThreadInput(cur, tt, false); if (ft != 0 && ft != cur) AttachThreadInput(cur, ft, false);",
-    "    SystemParametersInfo(0x2001, 0, ref oldT, 0); return true;",
-    "  }",
-    "}",
-    "\"@",
-    "if (Test-Path $dllPath) { Add-Type -Path $dllPath } else { try { Add-Type -TypeDefinition $code -OutputAssembly $dllPath } catch { Add-Type -TypeDefinition $code } }",
-    "if (Test-Path '" + exeF + "') { try { & '" + exeF + "' | Out-Null } catch { Log 'exe blocked by policy' } }",
-    "Start-Sleep -Milliseconds 200",
-    "$h = [Win32Act]::MainHwnd()",
-    "if ($h -ne [IntPtr]::Zero -and ([Win32Act]::GetForegroundWindow() -eq $h)) { Log 'activated via exe fast path'; exit 0 }",
-    "Log 'fallback to Win32 DLL focus'",
-    "[void][Win32Act]::Focus()",
-    "Start-Sleep -Milliseconds 150",
-    "Log ('done: vis=' + [Win32Act]::IsWindowVisible($h) + ' fgIsDsh=' + ([Win32Act]::GetForegroundWindow() -eq $h))",
+    // If DLL blocked by policy, last-ditch pure COM AppActivate:
+    "  $ok = ($null -ne $h -and [Win32Act]::GetForegroundWindow() -eq $h)",
+    "  if (-not $ok) { try { $ws = New-Object -ComObject WScript.Shell; [void]$ws.AppActivate('DeepSeek Harness') } catch {} }",
+    "  Start-Sleep -Milliseconds 120",
+    "  if ($null -ne $h) { Log ('done vis=' + [Win32Act]::IsWindowVisible($h) + ' fgIsDsh=' + ([Win32Act]::GetForegroundWindow() -eq $h)) } else { Log 'done (no win32 type)' }",
+    "} catch { Log ('EXCEPTION: ' + $_.Exception.ToString()) }",
+    "exit 0",
   ].join('\r\n');
 }
 
@@ -252,7 +272,7 @@ function runFocusHelper(done) {
   const dir = helperDir();
   const psPath = join(dir, 'focus.ps1');
   const conhost = join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'conhost.exe');
-  execFile(conhost, ['--headless', 'powershell.exe', '-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', psPath], { timeout: 20000, windowsHide: true }, () => done());
+  execFile(conhost, ['--headless', 'powershell.exe', '-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', psPath], { timeout: 12000, windowsHide: true }, () => done());
 }
 
 function xmlEscape(value) {
@@ -272,19 +292,19 @@ function sendNativeToast(title, body, done) {
     const psPath = join(dir, 'notify-' + stamp + '.ps1');
     const icoPath = join(dir, 'icon.ico').replace(/\\/g, '/');
     const xmlStr = '<toast launch="dsh-turn-speed://focus" activationType="protocol"><visual><binding template="ToastGeneric"><text>'
-      + xmlEscape(title) + '</text><text>' + xmlEscape(body) + '</text><appLogoOverride src="file:///' + icoPath + '"/></binding></visual></toast>';
+      + xmlEscape(title) + '</text><text>' + xmlEscape(body) + '</text></binding></visual></toast>';
     const xmlB64 = Buffer.from(xmlStr, 'utf8').toString('base64');
     const ps = [
       '[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null',
       '[Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom, ContentType = WindowsRuntime] | Out-Null',
-      ' = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String("' + xmlB64 + '"))',
-      ' = New-Object Windows.Data.Xml.Dom.XmlDocument',
-      '.LoadXml()',
-      ' = New-Object Windows.UI.Notifications.ToastNotification ',
-      "[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('" + DSH_APP_ID + "').Show()",
+      '$xmlStr = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String("' + xmlB64 + '"))',
+      '$doc = New-Object Windows.Data.Xml.Dom.XmlDocument',
+      '$doc.LoadXml($xmlStr)',
+      '$toast = New-Object Windows.UI.Notifications.ToastNotification $doc',
+      "[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('" + DSH_APP_ID + "').Show($toast)",
     ].join('\r\n');
     writeFileSync(psPath, ps, 'utf8');
-    // Direct execFile with windowsHide: no wscript / .vbs dependency (WSH often disabled in companies)
+    // Direct execFile with windowsHide:true (no wscript / .vbs dependency)
     execFile('powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', psPath], { timeout: 20000, windowsHide: true }, (error) => {
       try { unlinkSync(psPath); } catch { /* ignore */ }
       done(error ? { ok: false, reason: error.message } : { ok: true });
