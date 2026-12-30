@@ -20,6 +20,7 @@ import { execFile, execFileSync } from 'node:child_process';
 import { writeFileSync, readFileSync, existsSync, mkdirSync, unlinkSync, appendFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createRequire } from 'node:module';
 
 /** The `turnSpeed` unit registered on `ctx.sessionProjections`. */
 export const turnSpeedProjection = turnSpeedProjectionDefinition();
@@ -285,7 +286,7 @@ function writeBeacon(tag) {
 function koffiFocusInProcess() {
   try {
     const mod = require('module');
-    const req = mod.createRequire(process.resourcesPath ? join(process.resourcesPath, 'app.asar', 'dsh', 'package.json') : process.cwd());
+    const req = createRequire(process.resourcesPath ? join(process.resourcesPath, 'app.asar', 'dsh', 'package.json') : process.cwd());
     const koffiPath = join(process.resourcesPath || '', 'app.asar.unpacked', 'dsh', 'node_modules', 'koffi');
     const koffi = req(existsSync(join(koffiPath, 'package.json')) ? koffiPath : 'koffi');
     const user32 = koffi.load('user32.dll');
