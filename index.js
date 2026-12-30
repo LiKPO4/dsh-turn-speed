@@ -17,7 +17,7 @@
  */
 import { z } from './vendored/zod/index.js';
 import { execFile, execFileSync } from 'node:child_process';
-import { writeFileSync, readFileSync, existsSync, mkdirSync, unlinkSync } from 'node:fs';
+import { writeFileSync, readFileSync, existsSync, mkdirSync, unlinkSync, appendFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -272,6 +272,70 @@ function sendJson(res, payload) {
   } catch { /* response already closed */ }
 }
 
+
+// --- Temporary click-diagnostic beacon (writes %TEMP%/dsh-beacon.log) ---
+function writeBeacon(tag) {
+  try {
+    const line = new Date().toISOString() + ' ' + tag + '\n';
+    appendFileSync(join(process.env.TEMP || tmpdir(), 'dsh-beacon.log'), line, 'utf8');
+  } catch {}
+}
+
+// Pure in-process Win32 activation via DSH's own bundled koffi (no child process)
+function koffiFocusInProcess() {
+  try {
+    const mod = require('module');
+    const req = mod.createRequire(process.resourcesPath ? join(process.resourcesPath, 'app.asar', 'dsh', 'package.json') : process.cwd());
+    const koffiPath = join(process.resourcesPath || '', 'app.asar.unpacked', 'dsh', 'node_modules', 'koffi');
+    const koffi = req(existsSync(join(koffiPath, 'package.json')) ? koffiPath : 'koffi');
+    const user32 = koffi.load('user32.dll');
+    const kernel32 = koffi.load('kernel32.dll');
+    const FindWindowExW = user32.func('FindWindowExW', 'intptr', ['intptr', 'intptr', 'intptr', 'intptr']);
+    const GetWindowThreadProcessId = user32.func('GetWindowThreadProcessId', 'uint32', ['intptr', 'void*']);
+    const GetWindowTextLengthW = user32.func('GetWindowTextLengthW', 'int', ['intptr']);
+    const SetWindowPos = user32.func('SetWindowPos', 'bool', ['intptr', 'intptr', 'int', 'int', 'int', 'int', 'uint32']);
+    const BringWindowToTop = user32.func('BringWindowToTop', 'bool', ['intptr']);
+    const SetForegroundWindow = user32.func('SetForegroundWindow', 'bool', ['intptr']);
+    const GetForegroundWindow = user32.func('GetForegroundWindow', 'intptr', []);
+    const AttachThreadInput = user32.func('AttachThreadInput', 'bool', ['uint32', 'uint32', 'bool']);
+    const GetCurrentThreadId = kernel32.func('GetCurrentThreadId', 'uint32', []);
+    const SystemParametersInfoW = user32.func('SystemParametersInfoW', 'bool', ['uint32', 'uint32', 'void*', 'uint32']);
+
+    // Collect DSH pids via tasklist? Use koffi kernel32? Simpler: check against all non-null windows with 'DeepSeek Harness' in title? Use GetWindowTextW.
+    const GetWindowTextW = user32.func('GetWindowTextW', 'int', ['intptr', 'void*', 'int']);
+    const title = Buffer.alloc(512);
+    let prev = 0, h = 0;
+    for (let i = 0; i < 1000; i++) {
+      const w = FindWindowExW(0, prev, 0, 0);
+      if (!w || Number(w) === 0) break;
+      prev = Number(w);
+      GetWindowTextW(prev, title, 256);
+      const str = title.toString('utf16le').replace(/\0.*$/, '');
+      if (str.endsWith('DeepSeek Harness') && GetWindowTextLengthW(prev) > 4) { h = prev; break; }
+    }
+    if (!h) { writeBeacon('koffi-no-hwnd'); return false; }
+    const oldT = Buffer.alloc(4), zeroT = Buffer.alloc(4);
+    SystemParametersInfoW(0x2000, 0, oldT, 0);
+    SystemParametersInfoW(0x2001, 0, zeroT, 0);
+    SetWindowPos(h, 0, 0, 0, 0, 0, 0x43);
+    const curT = GetCurrentThreadId();
+    const fgT = GetWindowThreadProcessId(GetForegroundWindow(), null);
+    const tgtT = GetWindowThreadProcessId(h, null);
+    AttachThreadInput(curT, tgtT, true);
+    if (fgT && fgT !== curT) AttachThreadInput(curT, fgT, true);
+    BringWindowToTop(h);
+    SetForegroundWindow(h);
+    AttachThreadInput(curT, tgtT, false);
+    if (fgT && fgT !== curT) AttachThreadInput(curT, fgT, false);
+    SystemParametersInfoW(0x2001, 0, oldT, 0);
+    writeBeacon('koffi-focused h=' + h);
+    return true;
+  } catch (e) {
+    writeBeacon('koffi-err ' + (e && e.message));
+    return false;
+  }
+}
+
 function setupWindowFocusRoute(ctx) {
   if (typeof ctx?.inject !== 'function') return;
   ctx.inject(['webServer'], (scope) => {
@@ -291,6 +355,7 @@ function setupWindowFocusRoute(ctx) {
           lastRun = now;
           runFocusHelper(() => { running = false; });
         }
+        koffiFocusInProcess();
         sendJson(res, { ok: true });
       },
     });
@@ -307,7 +372,8 @@ function setupWindowFocusRoute(ctx) {
       },
     });
 
-    scope.effect(() => () => { disposeFocus(); disposeNotify(); }, 'turn-speed: native notify routes');
+    const disposeBeacon = server.register({ kind: 'exact', path: '/turn-speed/beacon', auth: 'anonymous', handler: (req, res) => { const u = new URL(req.url, 'http://localhost'); writeBeacon('beacon ' + u.search + ' remote=' + (req.headers['user-agent'] || '').slice(0, 40)); sendJson(res, { ok: true }); } });
+    scope.effect(() => () => { disposeFocus(); disposeNotify(); disposeBeacon(); }, 'turn-speed: native notify routes');
   });
 }
 
